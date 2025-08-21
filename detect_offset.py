@@ -8,7 +8,6 @@ import torch
 from collections import deque
 # from circle_fit import taubinSVD
 from scipy.optimize import minimize
-import detect_light_ring
 from shapely.geometry import Polygon, Point
 import os
 import time
@@ -233,8 +232,29 @@ def process_results(result, conf, angle):
         return output
     else:
         return None
+
+
+def mask_lego(lego_model, og_frame):
+    lego_seg_results = lego_model.predict(og_frame, show=False, conf=0.4, iou=0.3, verbose=False)
+
+    masked_frame = og_frame.copy() # TODO
+
+    for r in results:
+        if r.masks is None:
+            continue
+
+        best_idx = np.argmax(r.boxes.conf.cpu().numpy())
+        best_mask = r.masks.data[best_idx].cpu().numpy().astype(np.uint8)
+        best_mask = cv2.resize(best_mask, (og_frame.shape[1], og_frame.shape[0]))
+        best_mask = (best_mask > 0.5).astype(np.uint8)
+
+        # Fill with gray
+        gray_color = np.array([128, 128, 128], dtype=np.uint8)
+        masked_frame[best_mask == 1] = 128
+
+    return masked_frame
     
-def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = False, visualize = False, visualize_all = False,save_visual = None, crosshair = None):
+def compute_offset(camera, lego_model, stud_model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = False, visualize = False, visualize_all = False,save_visual = None, crosshair = None):
     '''
     Arguments: 
     camera to read from, and yolo keypoint model to use
@@ -246,6 +266,8 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
     ret, og_frame = camera.read()
     
     # og_frame = cv2.imread("sample.jpg")
+    og_frame = mask_lego(lego_model, og_frame)
+
     if ret:
         h, w, c = og_frame.shape
     else:
@@ -267,7 +289,7 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
         return
     
     t1 = time.perf_counter()
-    results = model.predict(og_frame, show = show_yolo, conf = 0.4, iou = 0.3, verbose = False)
+    results = stud_model.predict(og_frame, show = show_yolo, conf = 0.4, iou = 0.3, verbose = False)
     
     t2 = time.perf_counter()
     if results[0].masks is None:
@@ -283,7 +305,8 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
         return None
     mask = results[0].masks.xy
     conf = torch.min(results[0].boxes.conf).to('cpu').item()
-    if (len(results[0].masks) < 2):
+
+    if (len(results[0].masks) == 0):
         if save_visual is not None:
             save_dir = save_visual
             frame_count = len(os.listdir(save_dir)) + 1
@@ -294,6 +317,7 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
             cv2.imwrite(save_path, og_frame)
         print(len(results[0].masks), " studs detected, abort computing offset")
         return None
+
     elif (len(results[0].masks) > 2):   
         mask_dists= []#todo: confidence + distance co
         for i in range(len(mask)):
@@ -323,6 +347,21 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
         mask = [mask[mask_indices[0]], mask[mask_indices[1]]]
         #mask = mask[0:2]
         print("warning: ",len(results[0].masks), " studs detected")
+
+    elif (len(results[0].masks) == 1):
+
+        # TODO: handle 1 stud
+        if save_visual is not None:
+            save_dir = save_visual
+            frame_count = len(os.listdir(save_dir)) + 1
+            save_path = os.path.join(save_dir, f"frame{frame_count:04d}.png")
+            cv2.line(og_frame, (og_frame.shape[1] // 2, 0), (og_frame.shape[1] // 2, og_frame.shape[0]), (0, 0, 0), 2)
+            cv2.line(og_frame, (0, og_frame.shape[0] // 2), (og_frame.shape[1], og_frame.shape[0] // 2), (0, 0, 0), 2)
+            # cv2.imshow("og_frame", og_frame)
+            cv2.imwrite(save_path, og_frame)
+        print(len(results[0].masks), " studs detected, abort computing offset")
+        return None
+
     segments = np.zeros(og_frame.shape[:2])
     centers = []
     radiuses = []
@@ -430,7 +469,7 @@ def compute_offset(camera, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = F
 
     return np.concatenate([output[:2] / 1000, [output[2]]]) #mm to meter
 
-def compute_offset_image(og_frame, model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = False, visualize = False, visualize_all = False,save_visual = None, crosshair = None):
+def compute_offset_image(og_frame, lego_model, stud_model, fx = 1100 , fy = 1100, z = 30.0, show_yolo = False, visualize = False, visualize_all = False,save_visual = None, crosshair = None):
     '''
     Arguments: 
     camera to read from, and yolo keypoint model to use
@@ -438,6 +477,7 @@ def compute_offset_image(og_frame, model, fx = 1100 , fy = 1100, z = 30.0, show_
     Outputs:
     [x,y,confidence] if detected, None otherwise
     '''
+    og_frame = mask_lego(lego_model, og_frame)
     h, w, c = og_frame.shape
     start_w = (w - 480) // 2
     end_w = start_w + 480
@@ -619,7 +659,8 @@ def compute_offset_image(og_frame, model, fx = 1100 , fy = 1100, z = 30.0, show_
     return np.concatenate([output[:2] / 1000, [output[2]]]) #mm to meter
 
 if __name__ == "__main__":
-    model = YOLO("models/studs-seg2.pt")
+    lego_model = YOLO("models/lego-seg1.pt")
+    stud_model = YOLO("models/studs-seg2.pt")
     light_ring_model = YOLO("models/lightringv2.pt")
     camera = cv2.VideoCapture(4)
     filtered_center = np.array([0,0])
@@ -630,6 +671,6 @@ if __name__ == "__main__":
         save_dir = None
     while True:
         # Get the detected offset
-        offset = compute_offset(camera, model, show_yolo=True, visualize=True, visualize_all= False, save_visual= save_dir)
+        offset = compute_offset(camera, lego_model, stud_model, show_yolo=True, visualize=True, visualize_all= False, save_visual= save_dir)
         #detect_light_ring.detect_lightring(camera, light_ring_model, 30, e_center= [210, 270], visualize= True)
         print(offset)

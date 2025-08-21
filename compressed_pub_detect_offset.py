@@ -11,7 +11,6 @@ from sensor_msgs.msg import CompressedImage
 from scipy.optimize import least_squares
 from find_cam import find_cam
 from detect_offset import compute_offset_image, process_results
-import detect_light_ring
 import os
 from datetime import datetime
 import argparse
@@ -37,7 +36,8 @@ if __name__ == "__main__":
     robot_name = args.robot_name
 
     # Load models
-    model = YOLO("models/studs-seg2.pt")
+    lego_model = YOLO("models/lego-seg1.pt")
+    stud_model = YOLO("models/studs-seg2.pt")
     light_ring_model = YOLO("models/lightringv2.pt")
 
     filtered_center = np.array([0, 0])
@@ -68,18 +68,11 @@ if __name__ == "__main__":
 
         try:
             cv2.imshow("Latest Image", latest_image)
-            offset = compute_offset_image(latest_image, model, save_visual=save_dir, visualize=True)
+            offset = compute_offset_image(latest_image, lego_model, stud_model, save_visual=save_dir, visualize=True)
             cv2.waitKey(1)  # Add this line to allow OpenCV to process the window events
         except Exception as e:
             rospy.logwarn(f"Offset computation failed: {e}")
             offset = None
-
-        # if CHECK_TILT:
-        #     try:
-        #         tilt = detect_light_ring.detect_lightring(latest_image, model=light_ring_model, z=30, e_center=[210, 270])
-        #     except Exception as e:
-        #         rospy.logwarn(f"Tilt detection failed: {e}")
-        #         tilt = None
 
         if offset is not None:
             msg = Float32MultiArray()
